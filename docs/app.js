@@ -53,10 +53,70 @@ const reviewKey='lare-archive-v1', letters='ABCDEFGHIJKLMN';
 try{archiveView=JSON.parse(localStorage.getItem(reviewKey)||'{}')}catch{}
 let av=Object.assign({records:{},s:'',d:'',mode:'',text:'',id:'',pick:[],show:false},archiveView);
 function storeView(){try{localStorage.setItem(reviewKey,JSON.stringify(av))}catch{toast('本次进度未保存，请检查存储空间')}}
+const forumYear=b=>b.forum?.source.match(/\b20\d{2}\b/)?.[0]||'';
+const forumOnly=typeof location!=='undefined'&&location.hash==='#forum';
+const privateDownload='https://github.com/yitongcodes/lare-prep-personal/releases/latest/download/LARE-Study-Pack.json';
+function transferBar(){
+ return '<div class="transfer">'+(bundledCollection?'':ext(privateDownload,'下载私有题库 ↗')+btn('import','更新题库','skip'))+btn('arExport','导出整卷进度','skip')+btn('arRestore','导入整卷进度','skip')+'</div>'
+}
+function progressFile(){
+ return JSON.stringify({version:'lare-records-1',records:av.records})
+}
+function readRecords(data){
+ if(data?.version!=='lare-records-1'||!data.records||typeof data.records!=='object'||Array.isArray(data.records))throw Error();
+ const merged={};let count=0;
+ for(let id of libraryPack.items.flatMap(b=>[b.id,...(b.aliases||[])])){
+  const v=data.records[id];if(v===undefined)continue;
+  if(!v||typeof v!=='object'||Array.isArray(v))throw Error();
+  const h={};
+  for(let k of ['n','correct'])if(v[k]!==undefined){if(!Number.isSafeInteger(v[k])||v[k]<0)throw Error();h[k]=v[k]}
+  if((h.correct||0)>(h.n||0))throw Error();
+  for(let k of ['last','star'])if(v[k]!==undefined){if(typeof v[k]!=='boolean')throw Error();h[k]=v[k]}
+  if(v.date!==undefined){if(typeof v.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v.date))throw Error();h.date=v.date}
+  if(v.note!==undefined){if(typeof v.note!=='string')throw Error();h.note=v.note}
+  if(!Object.keys(h).length)continue;
+  merged[id]=h;count++
+ }
+ if(!count)throw Error();return {merged:{...av.records,...migrateRecords(merged,libraryPack.items)},count}
+}
+function transferProgress(saveFile){
+ const a=document.createElement(saveFile?'a':'input');
+ if(saveFile){
+  const url=URL.createObjectURL(new Blob([progressFile()],{type:'application/json'}));
+  a.href=url;a.download='LARE-progress-'+stamp()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);return
+ }
+ a.type='file';a.accept='.json,application/json';
+ a.onchange=async()=>{const f=a.files[0];if(!f)return;
+  try{
+   const {merged,count}=readRecords(JSON.parse(await f.text()));
+   if(!window.confirm('导入 '+count+' 道题的记录？同一题的进度、笔记和收藏将以文件为准，其他题目保留。'))return;
+   localStorage.setItem(reviewKey,JSON.stringify({...av,records:merged,pick:[],show:false}));
+   Object.assign(av,{records:merged,pick:[],show:false});draw();toast('已导入 '+count+' 道题的记录')
+  }catch{toast('未导入。请检查进度文件、题库版本和浏览器空间。')}
+ };a.click()
+}
+function migrateRecords(records,items){
+ for(const b of items){
+  for(const alias of b.aliases||[]){
+   const other=records[alias];if(!other)continue;
+   const current=records[b.id];
+   if(!current)records[b.id]=other;
+   else{
+    const last=(other.date||'')>(current.date||'')?other:current;
+    records[b.id]={...other,...current,...(last.date?{last:last.last,date:last.date}:{}),n:(current.n||0)+(other.n||0),correct:(current.correct||0)+(other.correct||0),star:!!(current.star||other.star),note:[...new Set([current.note,other.note].filter(Boolean))].join('\n')}
+   }
+   delete records[alias]
+  }
+ }
+ return records
+}
+
 function validPack(p){
- if(p?.version!=='lare-collection-1'||!Array.isArray(p.items)||!p.items.length||p.items.length>20000||!p.docs)throw Error();
+ if(p?.version!=='lare-collection-1'||!Array.isArray(p.items)||!p.items.length||!p.docs)throw Error();
  for(const b of p.items){
  if(!/^[a-f0-9]{12}$/.test(b.id)||!Array.isArray(b.o)||b.o.length>14||!Array.isArray(b.src)||!b.src.length||![b.q,b.a,b.ex,...b.o].every(x=>typeof x==='string')||!Array.from(b.a).every(k=>letters.slice(0,b.o.length).includes(k)))throw Error();
+ if(b.aliases&&(!Array.isArray(b.aliases)||b.aliases.some(x=>typeof x!=='string'||!/^[a-f0-9]{12}$/.test(x))))throw Error();
+ if(b.forum&&(![b.forum.source,b.forum.kind,b.forum.note,b.forum.english,b.forum.zh,b.forum.title,b.cn,b.forum.url].every(x=>typeof x==='string')||!/^https:\/\/(?:www\.reddit\.com\/r\/LandscapeArchitecture\/comments\/|groups\.google\.com\/g\/lare-exam\/c\/)[a-zA-Z0-9_/-]+$/.test(b.forum.url)))throw Error();
  for(const r of b.src)if(!/^[a-z0-9]+$/.test(r.d)||![0,1,2,3].includes(r.s)||!Number.isInteger(r.n)||!p.docs[r.d])throw Error();
  } return p
 }
@@ -65,7 +125,7 @@ async function cacheArchive(data){
  return new Promise((ok,bad)=>{let t=idb.transaction('data',data?'readwrite':'readonly'),o=t.objectStore('data'),r=data?o.put(data,'current'):o.get('current');t.oncomplete=()=>{idb.close();ok(r.result)};t.onabort=bad;t.onerror=bad})
 }
 async function readPackage(file){if(!file)return;try{
- if(file.size>15000000)throw Error();libraryPack=validPack(JSON.parse(await file.text()));page=4;draw(true);
+ libraryPack=validPack(JSON.parse(await file.text()));if(forumOnly)Object.assign(av,{community:true,year:'',s:'',d:'',mode:'',text:'',id:'',pick:[],show:false});page=4;draw(true);
  try{await cacheArchive(libraryPack);toast('题库已保存在此浏览器中')}catch{toast('浏览器未能保存文件，本次可继续使用')}
 }catch{toast('请选择 LARE-Study-Pack.json 个人题库文件')}}
 const rowName=r=>codes[r.s]+' · '+r.l+' · Q'+r.n;
@@ -78,22 +138,25 @@ function progressArchive(){
 }
 function selectBox(id,title,vals,val){return '<label class="select"><select aria-label="'+title+'" data-arc="'+id+'">'+vals.map(([k,v])=>'<option value="'+esc(k)+'" '+(String(k)===val?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select>'+icon('down',16)+'</label>'}
 function archivePage(){
- if(!libraryPack)return '<section class="card box"><h2>打开个人整卷题库</h2><p>选择 <b>LARE-Study-Pack.json</b>，即可按科目、原卷和题号浏览。文件只在本浏览器中读取，无需登录。</p>'+btn('import','选择个人题库','primary')+'<p class="muted">使用内置题库可直接进入刷题练习或知识库。带有原卷的个人离线版打开即用。</p></section>';
- const all=libraryPack.items;let papers=new Map();
- for(let b of all)for(let r of b.src)if(!av.s||String(r.s)===av.s)papers.set(r.d,codes[r.s]+' · '+r.l);
+ if(!libraryPack)return '<section class="card box"><h2>打开个人整卷题库</h2><p>首次使用请先登录获授权的 GitHub 账号，'+ext(privateDownload,'下载 LARE-Study-Pack.json ↗')+'，再选择该文件。导入内容只保存在此浏览器。</p>'+btn('import','选择个人题库','primary')+'<p class="muted">使用内置题库可直接进入刷题练习或知识库。带有原卷的个人离线版打开即用。</p></section>';
+ migrateRecords(av.records,libraryPack.items);const all=libraryPack.items,forums=all.filter(b=>b.forum),years=[...new Set(forums.map(forumYear).filter(Boolean))].sort().reverse();
+ if(!forums.length)av.community=false;
+ if(!years.includes(av.year))av.year='';
+ let papers=new Map();
+ for(let b of all)if(!av.community||b.forum)for(let r of b.src)if(!av.s||String(r.s)===av.s)papers.set(r.d,codes[r.s]+' · '+r.l);
  if(!papers.has(av.d))av.d='';
   
- return '<section class="card arcTools"><div class="arcFilters">'+selectBox('s','科目',[['','全部科目'],...codes.map((c,i)=>[i,c])],av.s)+selectBox('d','试卷',[['','全部试卷'],...papers],av.d)+selectBox('mode','学习范围',[['','所有题目'],['new','未作答'],['auto','自动判分'],['self','对照自测'],['wrong','错题和待复习'],['star','已收藏'],['note','有笔记'],['fig','看图题']],av.mode)+'<label class="search">'+icon('search',17)+'<input id="arcText" aria-label="检索整卷题库" placeholder="搜索题目、考点或 Q25" value="'+esc(av.text)+'"></label></div><div id="arcSummary"></div></section><div id="arcBody"></div>'
+ return '<section class="card arcTools">'+(forums.length?'<div class="forumBar">'+btn('arForum',icon('book',17)+'论坛回忆 · '+forums.length+' 题',av.community?'primary':'outline','aria-pressed="'+!!av.community+'"')+(av.community?selectBox('year','分享年份',[['','全部年份'],...years.map(y=>[y,y+' 年'])],av.year)+'<span>配套模拟题 · 再点返回全部</span>':'<span>考后分享与备考讨论</span>')+btn('arSources','查看原帖','skip')+'</div>':'')+'<div class="arcFilters">'+selectBox('s','科目',[['','全部科目'],...codes.map((c,i)=>[i,c])],av.s)+selectBox('d','试卷',[['','全部试卷'],...papers],av.d)+selectBox('mode','学习范围',[['','所有题目'],['new','未作答'],['auto','自动判分'],['self','对照自测'],['wrong','错题和待复习'],['star','已收藏'],['note','有笔记'],['fig','看图题']],av.mode)+'<label class="search">'+icon('search',17)+'<input id="arcText" aria-label="检索整卷题库" placeholder="搜索题目、考点或 Q25" value="'+esc(av.text)+'"></label></div><div id="arcSummary"></div>'+transferBar()+'</section><div id="arcBody"></div>'
 }
 const findSource=b=>b.src.find(x=>(!av.d||x.d===av.d)&&(!av.s||String(x.s)===av.s))||b.src[0];
 function refreshRows(reset=false){
  if(page!==4||!libraryPack)return;
  let term=av.text.trim().toLowerCase(),num=/^q\s*\d+$/.test(term)?+term.slice(1):0;
- activeRows=libraryPack.items.filter(b=>{
+ activeRows=libraryPack.items.filter(b=>{if(av.community&&(!b.forum||av.year&&forumYear(b)!==av.year))return false;
   if(!b.src.some(x=>(!av.s||av.s===String(x.s))&&(!av.d||av.d===x.d)&&(!num||x.n===num)))return false;
   let h=av.records[b.id]||{},x=bank[b.study??b.related];
   if(av.mode&&!({new:!h.n,auto:b.a,self:!b.a,wrong:h.last===false,star:h.star,note:h.note,fig:b.fig})[av.mode])return false;
-  return !term||num||[b.q,b.ex,...b.o,x?.term,x?.zh,x?.ex,h.note,...b.src.map(rowName)].join(' ').toLowerCase().includes(term)
+  return !term||num||[b.q,b.cn,b.ex,b.forum?.title,...b.o,x?.term,x?.zh,x?.ex,h.note,...b.src.map(rowName)].join(' ').toLowerCase().includes(term)
  });
  if(av.d)activeRows.sort((a,b)=>findSource(a).n-findSource(b).n);
  if(reset||!activeRows.some(b=>b.id===av.id)){av.id=(activeRows.find(b=>!av.records[b.id]?.n)||activeRows[0])?.id||'';av.pick=[];av.show=false}
@@ -110,14 +173,19 @@ function showArchive(){
  const label=auto?(b.a.length>1?'多选 · 选 '+b.a.length+' 项':'单选题'):'对照自测';
  let notes=x?'<div class="arcNote"><b>'+(b.study==null?'相关考点 · ':'')+esc(x.term)+' · '+esc(x.zh)+'</b><p>'+esc(x.ex)+'</p></div>':'';
  let sourceLinks=b.src.map(v=>{let doc=libraryPack.docs[v.d];return '<p>'+esc(rowName(v))+'　'+linkFile(doc.url,doc.paper?'答案卷':'原资料')+' '+linkFile(doc.key,'解答图')+'</p>'}).join('');
- let feedback=lock?'<section class="feedback '+(auto&&!correct?'miss':'')+'" id="arcFeedback"><strong>'+(auto?(correct?'回答正确':'回答有误')+'　正确答案 '+b.a.split('').join('、'):'核对思路 · 自测不计入正确率')+'</strong>'+(b.ex?'<p lang="en">'+esc(b.ex)+'</p>':'')+notes+'<div class="sources">'+sourceLinks+'</div>'+(!auto?'<div class="buttons">'+btn('arMark:0','待复习','outline')+btn('arMark:1','已掌握','primary')+'</div>':'')+'</section>':'';
+ if(b.forum)sourceLinks='<b>'+esc(b.forum.kind)+'</b> · '+ext(b.forum.url,esc(b.forum.source)+' ↗')+'<p>'+esc(b.forum.note)+'</p>';
+ let feedback=lock?'<section class="feedback '+(auto&&!correct?'miss':'')+'" id="arcFeedback"><strong>'+(auto?(correct?'回答正确':'回答有误')+'　正确答案 '+b.a.split('').join('、'):'核对思路 · 自测不计入正确率')+'</strong>'+(b.forum?'<h3>'+esc(b.forum.title)+'</h3><p lang="en">'+esc(b.forum.english)+'</p><p>'+esc(b.forum.zh)+'</p>':b.ex?'<p lang="en">'+esc(b.ex)+'</p>':'')+notes+'<div class="sources">'+sourceLinks+'</div>'+(!auto?'<div class="buttons">'+btn('arMark:0','待复习','outline')+btn('arMark:1','已掌握','primary')+'</div>':'')+'</section>':'';
  let start=Math.floor(pos/20)*20;
- $('#arcBody').innerHTML='<div class="layout arc"><article class="card question" id="fullQ"><div class="row"><span class="tag">'+esc(rowName(r))+'</span><div class="actions"><span>'+label+'</span>'+btn('arStar',icon('review',20,!!h.star),'square','aria-label="收藏整卷题目" aria-pressed="'+!!h.star+'"')+'</div></div><h2 lang="en">'+esc(b.q)+'</h2>'+(b.fig?'<p class="arcLink">结合原图作答　'+linkFile(d.paper||d.url,'打开原图 ↗')+'</p>':'')+'<div class="options">'+options+'</div>'+feedback+'<div class="row bottom">'+btn('arPrev','上一题','prev',pos?'':'disabled')+'<div class="actions">'+btn('arNext',lock?'下一题':'跳过','skip')+(!lock?btn('arSubmit',auto?'提交答案':'查看解析','primary'):auto?btn('arReset','重做','outline'):'')+'</div></div></article><aside><section class="card progress"><div class="row"><h2>题目导航</h2><span>'+(pos+1)+' / '+len+'</span></div><div class="grid navNums">'+activeRows.slice(start,start+20).map((y,i)=>btn('arJump:'+(start+i),String(av.d?findSource(y).n:start+i+1),y.id===b.id?'at':av.records[y.id]?.last===false?'bad':av.records[y.id]?.n?'good':'')).join('')+'</div><div class="row arcRow">'+btn('arJump:'+Math.max(0,start-20),'前一页','skip',start===0?'disabled':'')+btn('arJump:'+Math.min(len-1,start+20),'后一页','skip',start+20>=len?'disabled':'')+'</div><label class="arcNote">复盘笔记<textarea id="arcMemo" placeholder="记录自己的判断依据…">'+esc(h.note||'')+'</textarea></label><div class="muted">'+(h.n?'已练 '+h.n+' 次 · '+(h.last?'上次通过':'待复习'):'尚未作答')+'</div></section></aside></div>'
+ $('#arcBody').innerHTML='<div class="layout arc"><article class="card question" id="fullQ"><div class="row"><span class="tag">'+esc(rowName(r))+'</span><div class="actions"><span>'+label+'</span>'+btn('arStar',icon('review',20,!!h.star),'square','aria-label="收藏整卷题目" aria-pressed="'+!!h.star+'"')+'</div></div><h2 lang="en">'+esc(b.q)+'</h2>'+(b.forum?'<details class="fCn" '+(av.translationFor===b.id?'open':'')+'><summary>中文题意</summary><p>'+esc(b.cn)+'</p></details>':'')+(b.fig?'<p class="arcLink">结合原图作答　'+linkFile(d.paper||d.url,'打开原图 ↗')+'</p>':'')+'<div class="options">'+options+'</div>'+feedback+'<div class="row bottom">'+btn('arPrev','上一题','prev',pos?'':'disabled')+'<div class="actions">'+btn('arNext',lock?'下一题':'跳过','skip')+(!lock?btn('arSubmit',auto?'提交答案':'查看解析','primary'):auto?btn('arReset','重做','outline'):'')+'</div></div></article><aside><section class="card progress"><div class="row"><h2>题目导航</h2><span>'+(pos+1)+' / '+len+'</span></div><div class="grid navNums">'+activeRows.slice(start,start+20).map((y,i)=>btn('arJump:'+(start+i),String(av.d?findSource(y).n:start+i+1),y.id===b.id?'at':av.records[y.id]?.last===false?'bad':av.records[y.id]?.n?'good':'')).join('')+'</div><div class="row arcRow">'+btn('arJump:'+Math.max(0,start-20),'前一页','skip',start===0?'disabled':'')+btn('arJump:'+Math.min(len-1,start+20),'后一页','skip',start+20>=len?'disabled':'')+'</div><label class="arcNote">复盘笔记<textarea id="arcMemo" placeholder="记录自己的判断依据…">'+esc(h.note||'')+'</textarea></label><div class="muted">'+(h.n?'已练 '+h.n+' 次 · '+(h.last?'上次通过':'待复习'):'尚未作答')+'</div></section></aside></div>'
 }
 function archiveAction(a,k){
+ if(focusCard?.forum)av.translationFor=$('.fCn')?.open?focusCard.id:'';
  let b=focusCard,idx=activeRows.indexOf(b),len=activeRows.length;
  function go(i){if(!len)return;av.id=activeRows[(i+len)%len].id;av.pick=[];av.show=false;showArchive();$('#fullQ')?.scrollIntoView?.({block:'start'})}
- if(a==='arClear'){Object.assign(av,{s:'',d:'',mode:'',text:'',id:''});draw();return}
+ if(a==='arExport'||a==='arRestore'){transferProgress(a==='arExport');return}
+ if(a==='arForum'){Object.assign(av,{community:!av.community,year:'',s:'',d:'',mode:'',text:'',id:'',show:false,pick:[]});draw();return}
+ if(a==='arSources'){let refs=[...new Map(libraryPack.items.filter(t=>t.forum&&(!av.community||!av.year||forumYear(t)===av.year)).sort((a,b)=>forumYear(b).localeCompare(forumYear(a))).map(t=>[t.forum.note,t.forum])).values()];modal('考生回忆与原帖','<div class="detail"><p>按发帖年份整理，包含考后回忆、模拟题讨论和备考建议。题干、选项与答案均为另写的模拟练习。</p>'+refs.map(x=>'<p><b>'+esc(x.kind)+'</b> · '+ext(x.url,esc(x.source)+' ↗')+'</p><p>'+esc(x.note)+'</p>').join('<hr>')+'</div>');return}
+ if(a==='arClear'){Object.assign(av,{community:false,year:'',s:'',d:'',mode:'',text:'',id:''});draw();return}
  if(!b)return;
  const record=()=>av.records[b.id]??={};
  function mark(ok){let h=record();h.n=(h.n||0)+1;h.correct=(h.correct||0)+Number(ok);h.last=ok;h.date=stamp();storeView()}
@@ -134,8 +202,9 @@ function archiveAction(a,k){
  } showArchive()
 }
 document.addEventListener('input',e=>{let t=e.target;if(t.id==='arcMemo'&&focusCard){(av.records[focusCard.id]??={}).note=t.value;storeView()}if(t.id==='arcText'){av.text=t.value;clearTimeout(searchTimer);searchTimer=setTimeout(()=>refreshRows(true),180)}});
-document.addEventListener('change',e=>{let k=e.target.dataset.arc;if(['s','d','mode'].includes(k)){av[k]=e.target.value;if(k==='s')av.d='';av.id='';draw()}});
-if(!bundledCollection&&typeof indexedDB!=='undefined')cacheArchive().then(v=>{if(v){libraryPack=validPack(v);if(page===4||page===3)draw()}}).catch(()=>{});
+document.addEventListener('change',e=>{let k=e.target.dataset.arc;if(['s','d','mode','year'].includes(k)){av[k]=e.target.value;if(k==='s')av.d='';av.id='';draw()}});
+if(bundledCollection||forumOnly||(typeof location!=='undefined'&&location.hash==='#archive')){page=4;if(forumOnly&&!av.community)Object.assign(av,{community:true,s:'',d:'',mode:'',text:'',id:'',show:false,pick:[]})}
+if(!bundledCollection&&typeof indexedDB!=='undefined')cacheArchive().then(v=>{if(v&&!libraryPack){libraryPack=validPack(v);if(page===4||page===3)draw()}}).catch(()=>{});
 
 
 function hero(){
