@@ -5,11 +5,11 @@ const embedded={"publicEdition":true,"version":2,"papers":[{"label":"Section 1 -
 const pack=embedded;
 const bank=pack.bank,guides=pack?.guides||[],papers=pack?.papers||[];
 bank.forEach(b=>b.multi=b.answer.length>1);
-const types=['新版练习','旧版精选','讲义拓展','术语速练','专项模拟'];
+const types=['综合练习','综合练习','讲义拓展','术语速练','专项模拟'];
 function sourceName(b){
  if(b.kind===4)return '原创模拟 · '+codes[b.s];if(b.kind===3)return '术语速练 · '+b.ref;
  if(b.kind===2)return '讲义拓展 · § '+b.ref;
- return (b.kind===1?(b.adapted?'旧版改编 · ':'旧版 · '):'')+papers[b.doc].label+' · '+(typeof b.n==='number'?'Q':'')+b.n
+ return papers[b.doc].label.replace(/ *\(\d{4}\)/g,'')+' · '+(typeof b.n==='number'?'Q':'')+b.n
 }
 function sourceBlock(b){if(b.kind===4)return '<div class="sources">独立编写的情境练习 · '+ext('https://www.clarb.org/exam/how-to-prepare/','CLARB 备考资源')+' · '+ext('https://learn.asla.org/lare-prep','ASLA 专项课程')+'</div>';return '<div class="sources"><b>'+sourceName(b)+'</b>'+(b.kind>=2?'':(b.ref?' · 相关讲义 § '+b.ref:'')+'<p>按练习资料整理。题号对应资料中的位置，合同与规范须结合适用版本。</p>')+'</div>'}
-function documentMenu(){return '<h3>快速练习 · '+bank.length+' 题</h3><p>'+types.map((t,k)=>t+' '+bank.filter(b=>b.kind===k).length+' 题').join('　')+'。选择题库和科目后，系统优先抽取做过次数少的题。知识库支持按题号、术语和中文解释检索。</p><p>免注册。学习记录只保存在当前设备的当前浏览器中，清除网站数据会删除进度。</p>'}
+function documentMenu(){return '<h3>快速练习 · '+bank.length+' 题</h3><p>'+'综合练习 '+bank.filter(b=>b.kind<2).length+' 题　'+types.slice(2).map((t,k)=>t+' '+bank.filter(b=>b.kind===k+2).length+' 题').join('　')+'。选择题库和科目后，系统优先抽取做过次数少的题。知识库支持按题号、术语和中文解释检索。</p><p>免注册。学习记录只保存在当前设备的当前浏览器中，清除网站数据会删除进度。</p>'}
